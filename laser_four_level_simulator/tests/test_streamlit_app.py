@@ -1,116 +1,111 @@
 from __future__ import annotations
 
+from io import BytesIO
 from pathlib import Path
+from unittest.mock import patch
 
+import pandas as pd
+import streamlit as st
 from streamlit.testing.v1 import AppTest
+
+from src.experiment import collect_result_tables
 
 
 APP_PATH = Path(__file__).resolve().parents[1] / "app.py"
 
 
-def test_streamlit_app_renders_required_controls() -> None:
-    app = AppTest.from_file(str(APP_PATH), default_timeout=30)
-    app.run()
-
-    assert len(app.exception) == 0
-    assert [title.value for title in app.title] == ["Симулятор четырехуровневой лазерной системы"]
-    assert any(button.label == "Запустить симуляцию" for button in app.button)
-    assert any(checkbox.label == "Использовать логарифмическую шкалу по оси Y" for checkbox in app.checkbox)
-    assert any(checkbox.label == "Показать полную таблицу временного решения" for checkbox in app.checkbox)
-    assert any(selectbox.label == "Как считать стационарные значения" for selectbox in app.selectbox)
+def _app():
+    return AppTest.from_file(str(APP_PATH), default_timeout=60).run()
 
 
-def test_streamlit_app_uses_text_n_total_for_g0_sweep() -> None:
-    app = AppTest.from_file(str(APP_PATH), default_timeout=30)
-    app.run()
-    app.selectbox[2].select("G0").run()
-
-    assert len(app.exception) == 0
-    assert any(text_area.label == "Значения N_total" for text_area in app.text_area)
-    assert any(text_area.label == "Значения G0" for text_area in app.text_area)
-    assert all("N_total" not in number_input.label for number_input in app.number_input)
+def _widget(widgets, label):
+    return next(widget for widget in widgets if widget.label == label)
 
 
-def test_streamlit_app_runs_default_last_point_simulation() -> None:
-    app = AppTest.from_file(str(APP_PATH), default_timeout=60)
-    app.run()
-    app.button[0].click().run()
+def _results(app):
+    return collect_result_tables(app.session_state["last_experiment"][1])
 
-    subheaders = [subheader.value for subheader in app.subheader]
-    assert len(app.exception) == 0
-    assert "Входные параметры" in subheaders
-    assert "N3(t)" in subheaders
-    assert "Инверсия населенностей N3 - N2" in subheaders
-    assert "Стационарные значения" in subheaders
-    assert "Стационарная инверсия" in subheaders
-    assert "Относительная стационарная инверсия" in subheaders
-    assert "Скачивание результатов" in subheaders
-    assert "Временное решение" not in subheaders
-    assert len(app.dataframe) == 2
+
+def test_default_screen_has_demo_and_controls() -> None:
+    app = _app()
+
+    assert not app.exception
+    assert [title.value for title in app.title] == ["Четырёхуровневый лазер"]
+    assert [tab.label for tab in app.tabs] == ["Динамика", "Стационарный режим", "Карта режимов", "Данные и экспорт"]
+    assert _widget(app.button, "Запустить симуляцию")
+    assert _widget(app.selectbox, "Как считать стационарные значения")
+    assert _widget(app.metric, "Допустимые прогоны").value == "4 / 4"
     assert not app.warning
 
 
-def test_streamlit_g0_sweep_keeps_zero_and_marks_transients() -> None:
-    app = AppTest.from_file(str(APP_PATH), default_timeout=60).run()
-    app.selectbox[2].select("G0").run()
-    app.text_area[1].set_value("0, 1e21")
-    next(control for control in app.number_input if control.label == "t_end").set_value(1e-10)
-    app.button[0].click().run()
+def test_results_persist_while_editing_and_after_invalid_input() -> None:
+    app = _app()
+    original = _results(app)["time_solution"]
+    _widget(app.selectbox, "Величина").select("populations").run()
+    assert _widget(app.selectbox, "Серия").value == 0.0
+
+    _widget(app.text_input, "Значения N_total, см⁻³").set_value("invalid").run()
+    assert any("Показан последний расчёт" in message.value for message in app.info)
+    _widget(app.button, "Запустить симуляцию").click().run()
 
     assert not app.exception
-    assert not app.error
-    stationary_table = app.dataframe[1].value
-    assert list(stationary_table["G0"]) == [0.0, 1e21]
-    assert list(stationary_table["Статус стационарной оценки"]) == [
-        "Стационарное решение", "Переходный процесс",
-    ]
-    assert stationary_table["Стационарная N3"].isna().tolist() == [False, True]
-    assert "Последние точки с неподтвержденной стационарностью" in [
-        subheader.value for subheader in app.subheader
-    ]
-
-
-def test_streamlit_app_can_run_time_only_simulation() -> None:
-    app = AppTest.from_file(str(APP_PATH), default_timeout=60)
-    app.run()
-    app.selectbox[3].select("Только динамику во времени").run()
-    app.text_area[0].set_value("1e12")
-    app.number_input[8].set_value(100)
-
-    app.button[0].click().run()
-
-    subheaders = [subheader.value for subheader in app.subheader]
-    assert len(app.exception) == 0
-    assert "N3(t)" in subheaders
-    assert "Стационарные значения" not in subheaders
-    assert "Стационарная инверсия" not in subheaders
-    assert len(app.dataframe) == 1
-
-
-def test_streamlit_app_can_run_stationary_only_simulation() -> None:
-    app = AppTest.from_file(str(APP_PATH), default_timeout=60)
-    app.run()
-    app.selectbox[3].select("Только стационарный режим").run()
-    app.text_area[0].set_value("1e12")
-
-    app.button[0].click().run()
-
-    subheaders = [subheader.value for subheader in app.subheader]
-    assert len(app.exception) == 0
-    assert "N3(t)" not in subheaders
-    assert "Стационарные значения" in subheaders
-    assert "Результаты корневого решателя" in subheaders
-    assert "Стационарная инверсия" in subheaders
-    assert len(app.dataframe) == 3
-
-
-def test_streamlit_app_shows_error_for_invalid_n_total() -> None:
-    app = AppTest.from_file(str(APP_PATH), default_timeout=30)
-    app.run()
-    app.text_area[0].set_value("bad")
-
-    app.button[0].click().run()
-
-    assert len(app.exception) == 0
-    assert len(app.error) == 1
     assert "Не удалось разобрать значение N_total" in app.error[0].value
+    pd.testing.assert_frame_equal(original, _results(app)["time_solution"])
+
+
+def test_g0_sweep_keeps_zero_and_marks_transients() -> None:
+    app = _app()
+    _widget(app.selectbox, "Что перебирать").select("G0").run()
+    _widget(app.text_input, "Значения G0, см⁻³·с⁻¹").set_value("0, 1e21")
+    _widget(app.number_input, "t_end, с").set_value(1e-10)
+    _widget(app.button, "Запустить симуляцию").click().run()
+
+    assert not app.exception and not app.error
+    result = _results(app)
+    assert list(result["stationary"]["G0"]) == [0.0, 1e21]
+    assert list(result["stationary"]["stationary_status"]) == ["stationary", "transient"]
+    assert result["stationary"]["N3_stationary"].isna().tolist() == [False, True]
+    assert list(result["last_time_points"]["G0"]) == [1e21]
+
+
+def test_calculation_mode_limits_views_and_data() -> None:
+    app = _app()
+    mode = _widget(app.selectbox, "Режим расчёта и вывода")
+    mode.select("Только динамику во времени")
+    _widget(app.button, "Запустить симуляцию").click().run()
+    assert "Стационарный режим" not in [tab.label for tab in app.tabs]
+    assert "stationary" not in _results(app)
+
+    _widget(app.selectbox, mode.label).select("Только стационарный режим")
+    _widget(app.button, "Запустить симуляцию").click().run()
+    assert "Динамика" not in [tab.label for tab in app.tabs]
+    assert "root_solver" in _results(app) and "time_solution" not in _results(app)
+    assert not app.exception and not app.error
+
+
+def test_compare_profiles_map_layers_and_export() -> None:
+    app = _app()
+    _widget(app.selectbox, "Профиль накачки").select("Сравнить оба профиля")
+    _widget(app.checkbox, "Построить карту режимов").check().run()
+    _widget(app.text_input, "Накачка G0 для карты").set_value("0, 1e21")
+    _widget(app.text_input, "Полные потери κ для карты, с⁻¹").set_value("4e6, 1e7")
+    _widget(app.number_input, "N_total для карты, см⁻³").set_value(2e15)
+    _widget(app.button, "Запустить симуляцию").click().run()
+
+    _widget(app.selectbox, "Накачка для карты").select("gaussian").run()
+    with patch("streamlit.download_button", wraps=st.download_button) as downloads:
+        _widget(app.selectbox, "Слой карты").select("output_energy_j").run()
+    assert not app.exception and not app.error
+    assert any(button.proto.label == "Скачать Excel" for button in app.get("download_button"))
+    download = next(call.kwargs["data"] for call in downloads.call_args_list if call.args == ("Скачать Excel",))
+    with pd.ExcelFile(BytesIO(download())) as workbook:
+        solution = workbook.parse("time_solution")
+        assert {"constant", "gaussian"} == set(solution["pump_profile"])
+        assert {"output_power_w", "net_gain", "photon_density"} <= set(solution.columns)
+        regime = workbook.parse("regime_map")
+        assert len(regime) == 8
+        assert set(regime["pump_profile"]) == {"constant", "gaussian"}
+        assert set(regime["N_total"]) == {2e15}
+        assert {"below", "above"} == set(regime.loc[regime["pump_profile"] == "constant", "regime"])
+        inputs = workbook.parse("inputs").set_index("Параметр")
+        assert float(inputs.loc["N_total для карты", "Значение"]) == 2e15

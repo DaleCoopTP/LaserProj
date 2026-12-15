@@ -2,6 +2,7 @@ numpy
 scipy
 pandas
 matplotlib
-streamlit
+streamlit>=1.58
+altair>=6.1,<7
 openpyxl
 pytest

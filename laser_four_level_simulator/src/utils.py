@@ -1,5 +1,3 @@
-"""Вспомогательные функции валидации и разбора ввода."""
-
 from __future__ import annotations
 
 import math
@@ -11,7 +9,6 @@ DISTRIBUTION_TOLERANCE = 1e-9
 
 
 def validate_positive(value: float, name: str) -> float:
-    """Вернуть *value* как float, если значение конечно и строго положительно."""
     numeric_value = float(value)
     if not math.isfinite(numeric_value):
         raise ValueError(f"{name} должно быть конечным числом.")
@@ -21,7 +18,6 @@ def validate_positive(value: float, name: str) -> float:
 
 
 def validate_finite(value: float, name: str) -> float:
-    """Вернуть *value* как float, если значение конечно."""
     numeric_value = float(value)
     if not math.isfinite(numeric_value):
         raise ValueError(f"{name} должно быть конечным числом.")
@@ -29,7 +25,6 @@ def validate_finite(value: float, name: str) -> float:
 
 
 def validate_non_negative(value: float, name: str) -> float:
-    """Вернуть *value* как float, если значение конечно и неотрицательно."""
     numeric_value = float(value)
     if not math.isfinite(numeric_value):
         raise ValueError(f"{name} должно быть конечным числом.")
@@ -39,7 +34,6 @@ def validate_non_negative(value: float, name: str) -> float:
 
 
 def validate_n_values(values: Sequence[float]) -> list[float]:
-    """Проверить и вернуть положительные значения полной концентрации."""
     if len(values) == 0:
         raise ValueError("Нужно указать хотя бы одно значение N_total.")
     return [validate_positive(value, f"N_total[{index}]") for index, value in enumerate(values)]
@@ -54,10 +48,6 @@ def validate_g0_values(values: Sequence[float]) -> list[float]:
 def normalize_distribution(
     distribution: Sequence[float],
 ) -> tuple[tuple[float, float, float, float], bool]:
-    """Проверить и нормализовать четыре начальные доли населенностей.
-
-    Возвращает нормализованное распределение и флаг, была ли нужна нормализация.
-    """
     if len(distribution) != 4:
         raise ValueError("Начальное распределение должно содержать ровно четыре доли.")
 
@@ -78,13 +68,15 @@ def normalize_distribution(
 
 
 def parse_n_values(text: str) -> list[float]:
-    """Разобрать значения N_total, разделенные запятыми, точками с запятой, пробелами или переносами строк."""
     return validate_n_values(_parse_values(text, "N_total"))
 
 
 def parse_g0_values(text: str) -> list[float]:
-    """Разобрать значения скорости накачки, включая нулевую."""
     return validate_g0_values(_parse_values(text, "G0"))
+
+
+def parse_loss_values(text: str) -> list[float]:
+    return [validate_positive(value, "κ") for value in _parse_values(text, "κ")]
 
 
 def _parse_values(text: str, name: str) -> list[float]:

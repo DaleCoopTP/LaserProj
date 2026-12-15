@@ -1,5 +1,3 @@
-"""Определения параметров симуляции."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -13,9 +11,38 @@ GAUSSIAN_WINDOW_SIGMAS = 8.0
 
 
 @dataclass(frozen=True)
-class SimulationParams:
-    """Контейнер всех настраиваемых пользователем параметров симуляции."""
+class CavityParams:
+    gain_coefficient: float = 1e-8
+    loss_rate: float = 4e6
+    output_fraction: float = 0.3
+    spontaneous_fraction: float = 1e-4
+    wavelength_nm: float = 1000.0
+    mode_volume_cm3: float = 1e-3
+    initial_photon_density: float = 0.0
 
+    def __post_init__(self) -> None:
+        for name in ("gain_coefficient", "loss_rate", "wavelength_nm", "mode_volume_cm3"):
+            object.__setattr__(self, name, validate_positive(getattr(self, name), name))
+        for name in ("output_fraction", "spontaneous_fraction"):
+            value = validate_non_negative(getattr(self, name), name)
+            if value > 1:
+                raise ValueError(f"{name} должно быть от 0 до 1.")
+            object.__setattr__(self, name, value)
+        object.__setattr__(self, "initial_photon_density", validate_non_negative(
+            self.initial_photon_density, "initial_photon_density",
+        ))
+
+    @property
+    def threshold_inversion(self) -> float:
+        return self.loss_rate / self.gain_coefficient
+
+    @property
+    def output_loss_rate(self) -> float:
+        return self.loss_rate * self.output_fraction
+
+
+@dataclass(frozen=True)
+class SimulationParams:
     A: float
     B: float
     C: float
@@ -32,9 +59,9 @@ class SimulationParams:
     pump_profile: str = "constant"
     pump_center: float = 0.0
     pump_sigma: float = 1.0
+    cavity: CavityParams | None = None
 
     def __post_init__(self) -> None:
-        """Проверить параметры и нормализовать начальное распределение."""
         object.__setattr__(self, "A", validate_non_negative(self.A, "A"))
         object.__setattr__(self, "B", validate_non_negative(self.B, "B"))
         object.__setattr__(self, "C", validate_non_negative(self.C, "C"))
@@ -70,7 +97,6 @@ class SimulationParams:
         object.__setattr__(self, "initial_distribution", normalized_distribution)
 
     def gaussian_pulse_window(self) -> tuple[float, float] | None:
-        """Вернуть пересечение окна импульса с интервалом расчета."""
         if self.pump_profile != "gaussian":
             return None
         start = max(self.t_start, self.pump_center - GAUSSIAN_WINDOW_SIGMAS * self.pump_sigma)

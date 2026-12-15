@@ -1,13 +1,12 @@
-"""Физическая модель четырехуровневой лазерной системы."""
-
 from __future__ import annotations
 
 import math
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
+from scipy.constants import c, h
 
-from .params import SimulationParams
+from .params import CavityParams, SimulationParams
 
 
 POPULATION_COUNT = 4
@@ -16,20 +15,28 @@ POPULATION_BALANCE_TOLERANCE = 1e-6
 
 
 def abc_recombination_rate(n3: float, params: SimulationParams) -> float:
-    """Вычислить скорость рекомбинации ABC для перехода 3 -> 2."""
     return params.A * n3 + params.B * n3**2 + params.C * n3**3
 
 
 def pump_rate_at_time(t: float, params: SimulationParams) -> float:
-    """Вычислить скорость накачки в момент времени t."""
     if params.pump_profile == "gaussian":
-        exponent = -0.5 * ((t - params.pump_center) / params.pump_sigma) ** 2
+        offset = (t - params.pump_center) / params.pump_sigma
+        exponent = -0.5 * offset * offset
         return params.pump_rate * math.exp(exponent)
     return params.pump_rate
 
 
+def output_power_w(photon_density: ArrayLike, cavity: CavityParams) -> NDArray[np.float64]:
+    photon_energy = h * c / (cavity.wavelength_nm * 1e-9)
+    return np.maximum(photon_density, 0.0) * (cavity.mode_volume_cm3 * cavity.output_loss_rate * photon_energy)
+
+
+def photon_density_is_valid(photon_density: ArrayLike, params: SimulationParams) -> bool:
+    density = np.asarray(photon_density)
+    return bool(np.isfinite(density).all() and (density >= -10 * params.atol).all())
+
+
 def populations_are_valid(populations: np.ndarray, n_total: float) -> bool:
-    """Проверить конечность, неотрицательность и баланс с учетом округления."""
     relative = populations / n_total
     return bool(
         np.isfinite(relative).all()
@@ -41,11 +48,24 @@ def populations_are_valid(populations: np.ndarray, n_total: float) -> bool:
 def population_flows_are_balanced(
     t: float, populations: np.ndarray, n_total: float, params: SimulationParams, rtol: float,
 ) -> bool:
-    """В стационаре потоки через каждый переход равны потоку накачки."""
-    _, n2, n3, n4 = populations
+    _, n2, n3, n4 = populations[:POPULATION_COUNT]
     pump = pump_rate_at_time(t, params)
-    flows = np.array([n2 / params.tau21, abc_recombination_rate(n3, params), n4 / params.tau43])
+    recombination = abc_recombination_rate(n3, params)
     concentration_tol = NEGATIVE_POPULATION_TOLERANCE * n_total
+    stimulated = 0.0
+    if params.cavity is not None:
+        cavity = params.cavity
+        photons = populations[POPULATION_COUNT]
+        gain = cavity.gain_coefficient * (n3 - n2)
+        stimulated = gain * photons
+        spontaneous = cavity.spontaneous_fraction * params.B * n3**2
+        loss = cavity.loss_rate * photons
+        photon_atol = (abs(gain) + cavity.loss_rate) * (10 * params.atol)
+        photon_rtol = rtol * max(abs(stimulated), spontaneous, abs(loss))
+        if not abs(stimulated + spontaneous - loss) <= photon_atol + photon_rtol:
+            return False
+
+    flows = np.array([n2 / params.tau21, recombination + stimulated, n4 / params.tau43])
     flow_atol = np.array([
         concentration_tol / params.tau21,
         abc_recombination_rate(max(n3, 0.0) + concentration_tol, params)
@@ -55,40 +75,37 @@ def population_flows_are_balanced(
     return bool(np.isfinite(flows).all() and (np.abs(flows - pump) <= flow_atol + rtol * pump).all())
 
 
-def _as_population_vector(y: ArrayLike) -> NDArray[np.float64]:
-    """Вернуть конечный вектор населенностей в порядке N1, N2, N3, N4."""
+def _as_state_vector(y: ArrayLike, cavity: CavityParams | None) -> NDArray[np.float64]:
     populations = np.asarray(y, dtype=float)
-    if populations.size != POPULATION_COUNT:
+    count = POPULATION_COUNT + int(cavity is not None)
+    if populations.size != count:
+        if cavity is not None:
+            raise ValueError("Для резонатора нужны четыре населенности и плотность фотонов.")
         raise ValueError("Вектор населенностей должен содержать ровно четыре значения: N1, N2, N3, N4.")
-    populations = populations.reshape(POPULATION_COUNT)
+    populations = populations.reshape(count)
     if not np.isfinite(populations).all():
         raise ValueError("Вектор населенностей должен содержать только конечные значения.")
     return populations
 
 
 def model_derivatives(t: float, y: ArrayLike, params: SimulationParams) -> NDArray[np.float64]:
-    """Вернуть производные dN/dt для населенностей в порядке N1, N2, N3, N4.
-
-    Реализованная модель:
-
-    dN4/dt = G(t) - N4 / tau43
-    dN3/dt = N4 / tau43 - R32
-    dN2/dt = R32 - N2 / tau21
-    dN1/dt = -G(t) + N2 / tau21
-
-    где R32 = A * N3 + B * N3^2 + C * N3^3.
-    """
-    _, n2, n3, n4 = _as_population_vector(y)
+    cavity = params.cavity
+    state = _as_state_vector(y, cavity)
+    _, n2, n3, n4 = state[:POPULATION_COUNT]
     r32 = abc_recombination_rate(n3, params)
     current_pump_rate = pump_rate_at_time(t, params)
+    if cavity is not None:
+        photons = state[POPULATION_COUNT]
+        stimulated = cavity.gain_coefficient * (n3 - n2) * photons
+        r32 += stimulated
 
-    # TODO: adjust this equation if the physicist provides a more precise model
     dn4_dt = current_pump_rate - n4 / params.tau43
-    # TODO: adjust this equation if the physicist provides a more precise model
     dn3_dt = n4 / params.tau43 - r32
-    # TODO: adjust this equation if the physicist provides a more precise model
     dn2_dt = r32 - n2 / params.tau21
-    # TODO: adjust this equation if the physicist provides a more precise model
     dn1_dt = -current_pump_rate + n2 / params.tau21
 
-    return np.array([dn1_dt, dn2_dt, dn3_dt, dn4_dt], dtype=float)
+    rates = [dn1_dt, dn2_dt, dn3_dt, dn4_dt]
+    if cavity is not None:
+        spontaneous = cavity.spontaneous_fraction * params.B * n3**2
+        rates.append(stimulated + spontaneous - cavity.loss_rate * photons)
+    return np.array(rates, dtype=float)

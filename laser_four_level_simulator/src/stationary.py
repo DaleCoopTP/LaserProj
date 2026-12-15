@@ -1,16 +1,23 @@
-"""Оценки стационарного состояния лазерной системы."""
-
 from __future__ import annotations
 
 from dataclasses import replace
 
 import numpy as np
 import pandas as pd
-from scipy.optimize import root
+from scipy.optimize import OptimizeResult, brentq, root
 
-from .model import model_derivatives, population_flows_are_balanced, populations_are_valid
-from .params import SimulationParams
-from .solver import SOLVER_STATUSES_ATTR
+from .model import (
+    POPULATION_COUNT,
+    abc_recombination_rate,
+    model_derivatives,
+    output_power_w,
+    photon_density_is_valid,
+    population_flows_are_balanced,
+    populations_are_valid,
+    pump_rate_at_time,
+)
+from .params import CavityParams, SimulationParams
+from .solver import CAVITY_RESULT_COLUMNS, SOLVER_STATUSES_ATTR
 from .utils import validate_g0_values, validate_n_values, validate_positive
 
 
@@ -27,14 +34,14 @@ STATIONARY_COLUMNS = [
 
 
 def _stationary_columns(df: pd.DataFrame) -> list[str]:
-    """Вернуть порядок колонок стационарной таблицы."""
-    if "G0" in df.columns:
-        return ["G0", *STATIONARY_COLUMNS]
-    return STATIONARY_COLUMNS
+    columns = ["G0", *STATIONARY_COLUMNS] if "G0" in df.columns else list(STATIONARY_COLUMNS)
+    return columns + [
+        f"{column}_stationary" for column in CAVITY_RESULT_COLUMNS
+        if column in df.columns or f"{column}_stationary" in df.columns
+    ]
 
 
 def get_last_time_points(df: pd.DataFrame) -> pd.DataFrame:
-    """Вернуть последний рассчитанный срез и статус каждого прогона."""
     if df.empty:
         raise ValueError("DataFrame временного решения пуст.")
 
@@ -58,10 +65,9 @@ def get_last_time_points(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def get_stationary_from_time_solution(df: pd.DataFrame) -> pd.DataFrame:
-    """Оставить стационарные значения только для проверенных последних точек."""
     last_rows = get_last_time_points(df)
     columns = _stationary_columns(last_rows)
-    value_columns = STATIONARY_COLUMNS[1:]
+    value_columns = [column for column in columns if column.endswith("_stationary")]
     stationary_df = last_rows.rename(columns={
         column.removesuffix("_stationary"): column for column in value_columns
     })[columns + ["stationary_status"]].copy()
@@ -70,14 +76,62 @@ def get_stationary_from_time_solution(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def get_stationary_from_root_table(root_df: pd.DataFrame) -> pd.DataFrame:
-    """Сохранить статусы корней, скрыв непригодные значения для графиков и экспорта."""
-    result = root_df[_stationary_columns(root_df) + ["stationary_status"]].copy()
-    result.loc[result["stationary_status"] != "stationary", STATIONARY_COLUMNS[1:]] = np.nan
+    columns = _stationary_columns(root_df)
+    result = root_df[columns + ["stationary_status"]].copy()
+    value_columns = [column for column in columns if column.endswith("_stationary")]
+    result.loc[result["stationary_status"] != "stationary", value_columns] = np.nan
     return result
 
 
+def _solve_cavity_state(n_total: float, params: SimulationParams, cavity: CavityParams) -> OptimizeResult:
+    pump = pump_rate_at_time(params.t_end, params)
+    n2, n4 = pump * params.tau21, pump * params.tau43
+    available = n_total - n2 - n4
+    n3_threshold = n2 + cavity.threshold_inversion
+    beta_b = cavity.spontaneous_fraction * params.B
+
+    def no_equilibrium() -> OptimizeResult:
+        return OptimizeResult(
+            success=False, status=-2, message="При заданной накачке нет допустимого стационарного состояния.",
+            x=np.full(POPULATION_COUNT + 1, np.nan),
+        )
+
+    if available < 0:
+        return no_equilibrium()
+
+    if pump == 0:
+        n3, photons = 0.0, 0.0
+    elif beta_b == 0 and n3_threshold <= available and abc_recombination_rate(n3_threshold, params) < pump:
+        n3 = n3_threshold
+        photons = (pump - abc_recombination_rate(n3, params)) / cavity.loss_rate
+    else:
+        def nonmode_recombination(n3: float) -> float:
+            return params.A * n3 + (1 - cavity.spontaneous_fraction) * params.B * n3**2 + params.C * n3**3
+
+        def remaining_loss(n3: float) -> float:
+            return cavity.gain_coefficient * (n3_threshold - n3)
+
+        def imbalance(n3: float) -> float:
+            if beta_b == 0:
+                return abc_recombination_rate(n3, params) - pump
+            return (nonmode_recombination(n3) - pump) * (remaining_loss(n3) / cavity.loss_rate) + beta_b * n3**2
+
+        upper = min(n3_threshold, available)
+        if imbalance(upper) < 0:
+            return no_equilibrium()
+        n3 = brentq(imbalance, 0.0, upper, xtol=np.nextafter(0.0, 1.0))
+        if beta_b == 0:
+            photons = 0.0
+        elif remaining_loss(n3) >= cavity.loss_rate / 2:
+            photons = beta_b * n3**2 / remaining_loss(n3)
+        else:
+            photons = max(0.0, (pump - nonmode_recombination(n3)) / cavity.loss_rate)
+
+    state = np.array([available - n3, n2, n3, n4, photons], dtype=float)
+    return OptimizeResult(success=True, status=1, message="Стационарные уравнения решены.", x=state)
+
+
 def solve_stationary_root(N_total: float, params: SimulationParams) -> dict[str, float | int | bool | str]:
-    """Оценить стационарное состояние через решение dN/dt = 0 с условием сохранения."""
     n_total = validate_positive(N_total, "N_total")
     initial_guess = n_total * np.asarray(params.initial_distribution, dtype=float)
     if np.count_nonzero(initial_guess) <= 1:
@@ -96,39 +150,33 @@ def solve_stationary_root(N_total: float, params: SimulationParams) -> dict[str,
             dtype=float,
         )
 
+    cavity = params.cavity
     try:
-        result = root(equations, initial_guess)
+        result = root(equations, initial_guess) if cavity is None else _solve_cavity_state(n_total, params, cavity)
     except Exception as exc:
-        return {
-            "N_total": n_total,
-            "root_success": False,
-            "root_status": -1,
-            "root_message": f"Ошибка корневого решателя: {exc}",
-            "stationary_status": "root_failed",
-            "N1_stationary": float("nan"),
-            "N2_stationary": float("nan"),
-            "N3_stationary": float("nan"),
-            "N4_stationary": float("nan"),
-            "N3_minus_N2_stationary": float("nan"),
-            "relative_inversion_stationary": float("nan"),
-            "conservation_error_stationary": float("nan"),
-        }
+        result = OptimizeResult(
+            success=False, status=-1, message=f"Ошибка корневого решателя: {exc}",
+            x=np.full(POPULATION_COUNT + int(cavity is not None), np.nan),
+        )
 
-    populations = np.asarray(result.x, dtype=float)
+    state = np.asarray(result.x, dtype=float)
+    populations = state[:POPULATION_COUNT]
     n1, n2, n3, n4 = populations
     n_sum = float(np.sum(populations))
     inversion = float(n3 - n2)
     conservation_error = abs(n_sum - n_total)
     if not result.success:
-        stationary_status = "root_failed"
+        stationary_status = "no_equilibrium" if result.status == -2 else "root_failed"
     elif not populations_are_valid(populations, n_total):
         stationary_status = "invalid_populations"
-    elif not population_flows_are_balanced(params.t_end, populations, n_total, params, rtol=1e-6):
+    elif cavity is not None and not photon_density_is_valid(state[POPULATION_COUNT], params):
+        stationary_status = "invalid_populations"
+    elif not population_flows_are_balanced(params.t_end, state, n_total, params, rtol=1e-6):
         stationary_status = "unbalanced_flows"
     else:
         stationary_status = "stationary"
 
-    return {
+    row = {
         "N_total": n_total,
         "root_success": bool(result.success),
         "root_status": int(result.status),
@@ -142,6 +190,14 @@ def solve_stationary_root(N_total: float, params: SimulationParams) -> dict[str,
         "relative_inversion_stationary": inversion / n_total,
         "conservation_error_stationary": conservation_error,
     }
+    if cavity is not None:
+        photons = state[POPULATION_COUNT]
+        row.update(
+            photon_density_stationary=float(photons),
+            net_gain_stationary=float(cavity.gain_coefficient * inversion - cavity.loss_rate),
+            output_power_w_stationary=float(output_power_w(photons, cavity)),
+        )
+    return row
 
 
 def solve_stationary_for_many_N(n_values: list[float], params: SimulationParams) -> pd.DataFrame:

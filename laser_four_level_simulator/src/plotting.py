@@ -1,5 +1,3 @@
-"""Функции построения Matplotlib-графиков по результатам симуляции."""
-
 from __future__ import annotations
 
 from dataclasses import replace
@@ -10,7 +8,9 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+from matplotlib.colors import BoundaryNorm, ListedColormap
 from matplotlib.figure import Figure
+from matplotlib.patches import Patch
 
 from .model import pump_rate_at_time
 from .params import SimulationParams
@@ -19,41 +19,53 @@ from .params import SimulationParams
 POPULATION_COLUMNS = ("N1", "N2", "N3", "N4")
 VISIBLE_RELATIVE_POPULATION_COLUMNS = ("N2", "N3", "N4")
 DEFAULT_MAX_PLOT_POINTS = 3000
+REGIME_LABELS = {
+    "below": "Ниже порога",
+    "threshold": "Граница порога",
+    "above": "Выше порога",
+    "transient_gain": "Кратковременное усиление",
+    "stimulated_pulse": "Стимулированный импульс",
+    "invalid": "Недопустимый режим",
+    "failed": "Ошибка расчета",
+}
+REGIME_COLORS = {
+    "below": "#dbeafe",
+    "threshold": "#f0cf69",
+    "above": "#159773",
+    "transient_gain": "#f0cf69",
+    "stimulated_pulse": "#159773",
+    "invalid": "#9ca3af",
+    "failed": "#bf4354",
+}
 
 
 def _format_n_label(n_total: float) -> str:
-    """Создать компактную подпись легенды для N_total."""
     return f"N_total={n_total:.3g}"
 
 
 def _format_series_label(column: str, value: float) -> str:
-    """Создать подпись легенды для выбранного параметра перебора."""
     if column == "G0":
         return f"G0={value:.3g}"
     return _format_n_label(value)
 
 
 def _positive_or_nan(values: pd.Series) -> pd.Series:
-    """Заменить неположительные значения на NaN для логарифмической шкалы."""
     return values.where(values > 0)
 
 
 def _apply_log_y_if_requested(ax, use_log_y: bool) -> None:
-    """Включить логарифмическую шкалу Y после проверки данных вызывающим кодом."""
     if use_log_y:
         ax.set_yscale("log")
 
 
 def _downsample_frame(df: pd.DataFrame, max_points: int | None = DEFAULT_MAX_PLOT_POINTS) -> pd.DataFrame:
-    """Проредить DataFrame для быстрого построения графика с сохранением первой и последней точки."""
     if max_points is None or max_points <= 0 or len(df) <= max_points:
         return df
     indices = np.unique(np.linspace(0, len(df) - 1, int(max_points), dtype=int))
     return df.iloc[indices]
 
 
-def _build_pump_plot_times(params: SimulationParams, max_points: int | None = DEFAULT_MAX_PLOT_POINTS) -> np.ndarray:
-    """Построить компактную сетку времени для графика накачки."""
+def build_pump_plot_times(params: SimulationParams, max_points: int | None = DEFAULT_MAX_PLOT_POINTS) -> np.ndarray:
     base_points = params.num_points if max_points is None or max_points <= 0 else min(params.num_points, int(max_points))
     t_values = np.linspace(params.t_start, params.t_end, max(2, base_points))
     pulse_window = params.gaussian_pulse_window()
@@ -72,7 +84,6 @@ def plot_N3_vs_time(
     series_column: str = "N_total",
     max_points_per_series: int | None = DEFAULT_MAX_PLOT_POINTS,
 ) -> Figure:
-    """Построить N3(t) для каждого значения N_total."""
     fig, ax = plt.subplots(figsize=(8, 5))
     for series_value, group in df.groupby(series_column, sort=True):
         plot_group = _downsample_frame(group, max_points_per_series)
@@ -93,12 +104,14 @@ def plot_inversion_vs_time(
     use_log_y: bool = False,
     series_column: str = "N_total",
     max_points_per_series: int | None = DEFAULT_MAX_PLOT_POINTS,
+    threshold_inversion: float | None = None,
 ) -> Figure:
-    """Построить инверсию населенностей N3 - N2 во времени."""
     fig, ax = plt.subplots(figsize=(8, 5))
     for series_value, group in df.groupby(series_column, sort=True):
         plot_group = _downsample_frame(group, max_points_per_series)
         ax.plot(plot_group["t"], plot_group["N3_minus_N2"], label=_format_series_label(series_column, float(series_value)))
+    if threshold_inversion is not None:
+        ax.axhline(threshold_inversion, color="#8f5311", linestyle="--", label="Пороговая инверсия")
     if use_log_y:
         ax.set_yscale("symlog")
     ax.set_title("Инверсия населенностей N3 - N2 во времени")
@@ -110,13 +123,60 @@ def plot_inversion_vs_time(
     return fig
 
 
+def plot_cavity_dynamics(
+    df: pd.DataFrame, series_column: str, max_points: int = DEFAULT_MAX_PLOT_POINTS,
+) -> Figure:
+    fig, axes = plt.subplots(3, 1, figsize=(9, 8), sharex=True, layout="constrained")
+    metrics = [
+        ("output_power_w", "Мощность, Вт"),
+        ("photon_density", "Фотоны, см⁻³"),
+        ("net_gain", "Усиление − потери, с⁻¹"),
+    ]
+    for series_value, group in df.groupby(series_column, sort=True):
+        label = _format_series_label(series_column, float(series_value))
+        base = _downsample_frame(group, max_points)
+        for ax, (column, axis_label) in zip(axes, metrics):
+            valid = group[column].dropna()
+            extrema = group.loc[[valid.idxmin(), valid.idxmax()]] if not valid.empty else group.iloc[:0]
+            samples = pd.concat([base, extrema]).sort_values("t").drop_duplicates("t")
+            ax.plot(samples["t"], samples[column], label=label)
+            ax.set_ylabel(axis_label)
+            ax.grid(True, alpha=0.25)
+    axes[0].legend()
+    axes[-1].axhline(0, color="#8f5311", linestyle="--", linewidth=1)
+    axes[-1].set_xlabel("Время, с")
+    return fig
+
+
+def plot_regime_map(df: pd.DataFrame, gaussian: bool) -> Figure:
+    matrix = df.pivot(index="loss_rate", columns="G0", values="regime")
+    categories = ["below", "transient_gain", "stimulated_pulse"] if gaussian else ["below", "threshold", "above"]
+    categories += ["invalid", "failed"]
+    codes = {category: index for index, category in enumerate(categories)}
+    colors = ListedColormap([REGIME_COLORS[category] for category in categories])
+    norm = BoundaryNorm(np.arange(len(categories) + 1) - 0.5, len(categories))
+
+    fig, ax = plt.subplots(figsize=(8, 5), layout="constrained")
+    ax.imshow(matrix.apply(lambda column: column.map(codes)), origin="lower", aspect="auto", cmap=colors, norm=norm)
+    x_ticks = np.linspace(0, len(matrix.columns) - 1, min(8, len(matrix.columns)), dtype=int)
+    y_ticks = np.linspace(0, len(matrix.index) - 1, min(8, len(matrix.index)), dtype=int)
+    ax.set_xticks(x_ticks, [f"{matrix.columns[i]:.3g}" for i in x_ticks])
+    ax.set_yticks(y_ticks, [f"{matrix.index[i]:.3g}" for i in y_ticks])
+    ax.set_xlabel("Пиковая накачка G₀, см⁻³·с⁻¹" if gaussian else "Накачка G₀, см⁻³·с⁻¹")
+    ax.set_ylabel("Полные потери κ, с⁻¹")
+    ax.legend(
+        handles=[Patch(color=REGIME_COLORS[key], label=REGIME_LABELS[key]) for key in categories],
+        loc="upper center", bbox_to_anchor=(0.5, -0.16), ncol=2, frameon=False,
+    )
+    return fig
+
+
 def plot_pump_rate_vs_time(
     params: SimulationParams,
     max_points: int | None = DEFAULT_MAX_PLOT_POINTS,
     g0_values: list[float] | None = None,
 ) -> Figure:
-    """Построить профиль скорости накачки G(t)."""
-    t_values = _build_pump_plot_times(params, max_points)
+    t_values = build_pump_plot_times(params, max_points)
     fig, ax = plt.subplots(figsize=(8, 5))
     if g0_values is None:
         ax.plot(t_values, [pump_rate_at_time(float(t), params) for t in t_values])
@@ -140,7 +200,6 @@ def plot_relative_populations_vs_time(
     series_column: str = "N_total",
     max_points: int | None = DEFAULT_MAX_PLOT_POINTS,
 ) -> Figure:
-    """Построить все относительные населенности во времени для одного N_total."""
     selected_df = df[df[series_column] == selected_value].copy()
     if selected_df.empty:
         raise ValueError(f"Нет временного решения для {series_column}={selected_value:g}.")
@@ -161,7 +220,6 @@ def plot_relative_populations_vs_time(
 
 
 def plot_stationary_inversion(stationary_df: pd.DataFrame, x_column: str = "N_total") -> Figure:
-    """Построить стационарную инверсию как функцию N_total."""
     fig, ax = plt.subplots(figsize=(8, 5))
     ax.plot(
         stationary_df[x_column],
@@ -177,7 +235,6 @@ def plot_stationary_inversion(stationary_df: pd.DataFrame, x_column: str = "N_to
 
 
 def plot_relative_stationary_populations(stationary_df: pd.DataFrame, x_column: str = "N_total") -> Figure:
-    """Построить стационарные относительные населенности всех уровней от N_total."""
     fig, ax = plt.subplots(figsize=(8, 5))
     for column in VISIBLE_RELATIVE_POPULATION_COLUMNS:
         stationary_column = f"{column}_stationary"
@@ -198,7 +255,6 @@ def plot_relative_stationary_populations(stationary_df: pd.DataFrame, x_column: 
 
 
 def plot_relative_stationary_inversion(stationary_df: pd.DataFrame, x_column: str = "N_total") -> Figure:
-    """Построить относительную стационарную инверсию как функцию N_total."""
     fig, ax = plt.subplots(figsize=(8, 5))
     ax.plot(
         stationary_df[x_column],

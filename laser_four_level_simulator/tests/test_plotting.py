@@ -6,6 +6,7 @@ import matplotlib.pyplot as plt
 import pandas as pd
 from matplotlib.figure import Figure
 
+from src.dashboard import sample_curve
 from src.plotting import (
     plot_N3_vs_time,
     plot_inversion_vs_time,
@@ -16,6 +17,17 @@ from src.plotting import (
     plot_stationary_inversion,
 )
 from src.params import SimulationParams
+
+
+def test_dashboard_sampling_preserves_short_peaks_and_endpoints() -> None:
+    frame = pd.DataFrame({"value": [0.0] * 1000})
+    frame.loc[333, "value"] = 9.0
+    frame.loc[789, "value"] = -4.0
+
+    sampled = sample_curve(frame, "value", limit=20)
+
+    assert len(sampled) <= 20
+    assert {0, 333, 789, 999}.issubset(sampled.index)
 
 
 def _time_solution_df() -> pd.DataFrame:
