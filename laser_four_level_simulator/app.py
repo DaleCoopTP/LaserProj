@@ -13,7 +13,7 @@ PROJECT_DIR = Path(__file__).resolve().parent
 if str(PROJECT_DIR) not in sys.path:
     sys.path.insert(0, str(PROJECT_DIR))
 
-from src.dashboard import PROFILE_LABELS, line_chart, regime_chart, sample_curve, time_axis
+from src.dashboard import PROFILE_LABELS, line_chart, regime_chart, sample_curve, time_axis, time_unit
 from src.experiment import Experiment, MapGrid, ProfileResult, calculate_experiment, collect_result_tables
 from src.export import dataframe_to_csv_bytes, dataframes_to_excel_bytes
 from src.model import pump_rate_at_time
@@ -114,57 +114,50 @@ STATIONARY_STATUS_LABELS = {
 }
 
 
-LAB_STYLE = """
-<style>
-[data-testid="stMainBlockContainer"] { padding-top: 3.8rem; }
-[data-testid="stSidebar"] [data-testid="stSidebarContent"] { padding-top: 0.6rem; }
-.st-key-lab_intro {
-    background: linear-gradient(110deg, #102d3a, #164751);
-    border: 1px solid #285362;
-    border-radius: 20px;
-    padding: clamp(1.15rem, 2.5vw, 1.9rem);
-    margin-bottom: 0.6rem;
+DEFAULT_SETTINGS = {
+    "profile": PROFILE_LABELS["constant"],
+    "sweep": SWEEP_MODE_G0,
+    "cavity": True,
+    "map_enabled": False,
+    "concentrations": DEFAULT_N_TOTAL_VALUES,
+    "pump_list": DEFAULT_G0_VALUES,
+    "pump_single": 1e21,
+    **asdict(CavityParams()),
+    "t_start": 0.0,
+    "t_end": 2e-5,
+    "center": None,
+    "sigma": None,
+    "points": 1000,
+    "method": "BDF",
+    "rtol": 1e-6,
+    "atol": 1e-9,
+    "A": 1e6,
+    "B": 1e-10,
+    "C": 1e-30,
+    "tau43": 1e-9,
+    "tau21": 1e-9,
+    "N1": 1.0,
+    "N2": 0.0,
+    "N3": 0.0,
+    "N4": 0.0,
+    "mode": CALCULATION_MODE_BOTH,
+    "stationarity": STATIONARY_METHOD_LAST_POINT,
+    "map_pumps": DEFAULT_MAP_PUMPS,
+    "map_losses": DEFAULT_MAP_LOSSES,
+    "map_density": None,
 }
-.st-key-lab_intro h1 {
-    color: #f0fbfc;
-    font-size: clamp(2.05rem, 3.55vw, 3.1rem);
-    font-weight: 720;
-    letter-spacing: -0.035em;
-    line-height: 1.06;
-    margin: 0;
-    padding: 0;
+DEMO_SETTINGS = {
+    **DEFAULT_SETTINGS,
+    "profile": COMPARE_PROFILES,
+    "concentrations": "2e15",
+    "pump_list": "0, 2e20, 6e20, 1e21",
+    "stationarity": STATIONARY_METHOD_ROOT,
+    "map_enabled": True,
+    "map_pumps": "0, 2e20, 6e20, 1e21",
+    "map_losses": "1e6, 4e6, 6e6, 1e7",
 }
-.st-key-lab_intro p { color: #c9e6e9; margin: 0.35rem 0 0; max-width: 46rem; }
-.st-key-run_control button {
-    background: #087c71;
-    border-color: #087c71;
-    color: #fff;
-    font-weight: 650;
-}
-.st-key-run_control button:hover { background: #07695e; border-color: #07695e; color: #fff; }
-[data-testid="stMultiSelect"] [data-baseweb="tag"] { background-color: #167668; color: #fff; }
-[data-baseweb="tab-highlight"] { background-color: #167668; }
-[data-testid="stTab"][aria-selected="true"] { color: #087c71; }
-.st-key-results_overview [data-testid="stMetric"] {
-    border-color: color-mix(in srgb, currentColor 14%, transparent);
-    background-color: color-mix(in srgb, #4a9e97 8%, transparent);
-    border-radius: 14px;
-}
-.st-key-results_overview [data-testid="stMetricValue"] { font-size: clamp(1.38rem, 2.6vw, 2rem); }
-[data-testid="stSidebar"] [data-testid="stExpander"] { margin-top: 0.15rem; }
-@media (max-width: 640px) {
-    .st-key-lab_intro { border-radius: 14px; padding: 1rem 1.1rem; }
-    .st-key-lab_intro h1 { font-size: 1.95rem; }
-    .st-key-results_overview [data-testid="stHorizontalBlock"] {
-        display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-        gap: 0.5rem;
-    }
-    .st-key-results_overview [data-testid="stColumn"] { width: auto !important; min-width: 0 !important; }
-    .st-key-results_overview [data-testid="stColumn"]:last-child { grid-column: span 2; }
-}
-</style>
-"""
+SWEEP_LABELS = {SWEEP_MODE_G0: "Накачку G₀", SWEEP_MODE_N_TOTAL: "Концентрацию N_total"}
+
 DYNAMICS = {
     "output_power_w": ("Выходная мощность", "Мощность, Вт"),
     "N3_minus_N2": ("Инверсия", "N₃ − N₂, см⁻³"),
@@ -199,105 +192,140 @@ def _can_use_log_y(df: pd.DataFrame, column: str) -> bool:
     return bool((df[column] > 0).all())
 
 
+def _number(value: float, precision: int = 9) -> str:
+    coefficient, _, exponent = f"{value:.{precision}g}".partition("e")
+    coefficient = coefficient.replace(".", ",")
+    if not exponent:
+        return coefficient
+    power = str(int(exponent)).translate(str.maketrans("-0123456789", "⁻⁰¹²³⁴⁵⁶⁷⁸⁹"))
+    return f"10{power}" if coefficient == "1" else f"{coefficient}·10{power}"
+
+
 def _series_label(column: str, value: float) -> str:
-    return f"{column} = {value:.9g}"
+    name = "G₀" if column == "G0" else "N"
+    return f"{name} = {_number(value)}"
 
 
 def _unique(values: list[float]) -> tuple[float, ...]:
     return tuple(dict.fromkeys(values))
 
 
-def _remember_setting(key: str) -> None:
-    st.session_state[f"saved_{key}"] = st.session_state[key]
+def _apply_preset(settings: dict) -> None:
+    st.session_state.update(settings)
+    st.session_state.update(
+        submit_requested=True, result_tabs="Динамика", trace_metric="output_power_w",
+        trace_log=False, trace_limit=600, trace_series=parse_g0_values(settings["pump_list"]),
+    )
+
+
+def _request_map() -> None:
+    st.session_state.update(cavity=True, map_enabled=True, submit_requested=True)
 
 
 def _read_experiment() -> tuple[Experiment, bool]:
-    profile = st.selectbox("Профиль накачки", (*PROFILE_LABELS.values(), COMPARE_PROFILES))
-    gaussian = profile != PROFILE_LABELS["constant"]
-    sweep = st.selectbox("Что перебирать", (SWEEP_MODE_G0, SWEEP_MODE_N_TOTAL))
-    enable_cavity = st.checkbox("Учитывать резонатор и генерацию", value=True)
-    build_map = st.checkbox("Построить карту режимов", disabled=not enable_cavity)
+    for key, default in DEFAULT_SETTINGS.items():
+        st.session_state.setdefault(key, default)
+    # Streamlit discards the values of hidden widgets when switching modes.
+    for key in ("pump_list", "pump_single", "stationarity"):
+        st.session_state[key] = st.session_state[key]
 
-    with st.expander("Накачка и концентрация", expanded=True):
-        n_values_text = st.text_input("Значения N_total, см⁻³", value=DEFAULT_N_TOTAL_VALUES)
+    with st.container(key="primary_controls"):
+        profile = st.selectbox(
+            "Профиль накачки", (*PROFILE_LABELS.values(), COMPARE_PROFILES), key="profile",
+            help="Сравнение использует одинаковый пик G₀ для постоянной накачки и гауссова импульса.",
+        )
+        gaussian = profile != PROFILE_LABELS["constant"]
+        sweep = st.selectbox("Что перебирать", list(SWEEP_LABELS), format_func=SWEEP_LABELS.get, key="sweep")
         if sweep == SWEEP_MODE_G0:
             g0_values_text = st.text_input(
-                "Значения G0, см⁻³·с⁻¹", value=st.session_state.get("saved_pump_list", DEFAULT_G0_VALUES),
-                key="pump_list", on_change=_remember_setting, args=("pump_list",),
+                "Значения G0, см⁻³·с⁻¹", key="pump_list",
+                help="Введите скорости накачки через запятую. Каждое значение задаёт отдельную серию.",
             )
             pump = 0.0
-            st.caption("Используется первое значение N_total.")
-        else:
+        n_values_text = st.text_input(
+            "Значения N_total, см⁻³", key="concentrations",
+            help="Суммарная концентрация частиц на четырёх уровнях. Для перебора накачки берётся первое число.",
+        )
+        if sweep == SWEEP_MODE_N_TOTAL:
             g0_values_text = ""
-            pump = st.number_input(
-                "Накачка G0, см⁻³·с⁻¹", min_value=0.0, value=st.session_state.get("saved_pump_single", 1e21),
-                format="%.6g", step=1e20, key="pump_single", on_change=_remember_setting, args=("pump_single",),
-            )
+            pump = st.number_input("Накачка G0, см⁻³·с⁻¹", min_value=0.0, format="%.6g", step=1e20, key="pump_single")
+        else:
+            st.caption("Используется первое значение N_total.")
+
+    with st.container(key="model_options", gap=None):
+        enable_cavity = st.checkbox(
+            "Учитывать резонатор и генерацию", key="cavity",
+            help="Добавляет расчёт фотонов, порога и выходной мощности.",
+        )
+        build_map = st.checkbox(
+            "Построить карту режимов", disabled=not enable_cavity, key="map_enabled",
+            help="Для каждой пары значений накачки G₀ и потерь κ выполняется отдельный расчёт.",
+        )
+
+    grid = None
+    with st.expander("Сетка карты", expanded=build_map and enable_cavity, icon=":material/grid_on:", key="map_grid"):
+        disabled = not (build_map and enable_cavity)
+        map_pumps = st.text_input("Накачка G0 для карты", key="map_pumps", disabled=disabled)
+        map_losses = st.text_input("Полные потери κ для карты, с⁻¹", key="map_losses", disabled=disabled)
+        map_density = st.number_input(
+            "N_total для карты, см⁻³", value=None, min_value=0.0, format="%.6g", step=1e14,
+            placeholder="Первое значение N_total", disabled=disabled, key="map_density",
+        )
 
     cavity_values = {}
-    defaults = CavityParams()
-    with st.expander("Резонатор"):
+    with st.expander("Резонатор", icon=":material/flare:"):
         for name in ("loss_rate", "gain_coefficient", "wavelength_nm", "mode_volume_cm3", "initial_photon_density"):
-            default = getattr(defaults, name)
             cavity_values[name] = st.number_input(
-                DISPLAY_COLUMN_LABELS[name], min_value=0.0, value=default, format="%.6g",
-                step=default / 10 or 1.0, disabled=not enable_cavity,
+                DISPLAY_COLUMN_LABELS[name], min_value=0.0, format="%.6g", key=name,
+                step=DEFAULT_SETTINGS[name] / 10 or 1.0, disabled=not enable_cavity,
             )
         for name in ("output_fraction", "spontaneous_fraction"):
-            default = getattr(defaults, name)
             cavity_values[name] = st.number_input(
-                DISPLAY_COLUMN_LABELS[name], min_value=0.0, max_value=1.0, value=default,
-                format="%.6g", step=default / 10, disabled=not enable_cavity,
+                DISPLAY_COLUMN_LABELS[name], min_value=0.0, max_value=1.0, format="%.6g", key=name,
+                step=DEFAULT_SETTINGS[name] / 10, disabled=not enable_cavity,
             )
 
-    with st.expander("Время и решатель"):
-        t_start = st.number_input("t_start, с", value=0.0, format="%.6g", step=1e-6)
-        t_end = st.number_input("t_end, с", value=2e-5, format="%.6g", step=1e-6)
+    with st.expander("Время и решатель", icon=":material/timer:"):
+        t_start = st.number_input("t_start, с", key="t_start", format="%.6g", step=1e-6)
+        t_end = st.number_input("t_end, с", key="t_end", format="%.6g", step=1e-6)
         center = st.number_input("Центр гауссова импульса, с", value=None, format="%.6g", step=1e-7,
-                                 placeholder="Середина интервала", disabled=not gaussian)
+                                 placeholder="Середина интервала", disabled=not gaussian, key="center")
         sigma = st.number_input("Ширина импульса σ, с", value=None, format="%.6g", min_value=0.0, step=1e-7,
-                                placeholder="10% интервала", disabled=not gaussian)
-        num_points = st.number_input("Точек расчёта", min_value=2, value=1000, step=100)
-        method = st.selectbox("Метод решателя", SUPPORTED_SOLVER_METHODS, index=SUPPORTED_SOLVER_METHODS.index("BDF"))
-        rtol = st.number_input("rtol", min_value=0.0, value=1e-6, format="%.6g", step=1e-7)
-        atol = st.number_input("atol", min_value=0.0, value=1e-9, format="%.6g", step=1e-10)
+                                placeholder="10% интервала", disabled=not gaussian, key="sigma")
+        num_points = st.number_input("Точек расчёта", min_value=2, key="points", step=100)
+        method = st.selectbox("Метод решателя", SUPPORTED_SOLVER_METHODS, key="method")
+        rtol = st.number_input("rtol", min_value=0.0, key="rtol", format="%.6g", step=1e-7)
+        atol = st.number_input("atol", min_value=0.0, key="atol", format="%.6g", step=1e-10)
 
-    with st.expander("Переходы и начальные населённости"):
-        a = st.number_input("A, с⁻¹", min_value=0.0, value=1e6, format="%.6g", step=1e5)
-        b = st.number_input("B, см³/с", min_value=0.0, value=1e-10, format="%.6g", step=1e-11)
-        c = st.number_input("C, см⁶/с", min_value=0.0, value=1e-30, format="%.6g", step=1e-31)
-        tau43 = st.number_input("τ₄₃, с", min_value=0.0, value=1e-9, format="%.6g", step=1e-10)
-        tau21 = st.number_input("τ₂₁, с", min_value=0.0, value=1e-9, format="%.6g", step=1e-10)
+    with st.expander("Переходы и населённости", icon=":material/layers:"):
+        st.caption("Коэффициенты рекомбинации с уровня 3 на уровень 2")
+        a = st.number_input("A, с⁻¹", min_value=0.0, key="A", format="%.6g", step=1e5)
+        b = st.number_input("B, см³/с", min_value=0.0, key="B", format="%.6g", step=1e-11)
+        c = st.number_input("C, см⁶/с", min_value=0.0, key="C", format="%.6g", step=1e-31)
+        tau43 = st.number_input("τ₄₃, с", min_value=0.0, key="tau43", format="%.6g", step=1e-10)
+        tau21 = st.number_input("τ₂₁, с", min_value=0.0, key="tau21", format="%.6g", step=1e-10)
+        st.caption("Начальное распределение частиц по уровням")
         levels = st.columns(2)
         fractions = tuple(
-            levels[index % 2].number_input(f"Доля {level}", min_value=0.0, value=float(index == 0), format="%.6g")
+            levels[index % 2].number_input(f"Доля {level}", min_value=0.0, key=level, format="%.6g")
             for index, level in enumerate(POPULATION_COLUMNS)
         )
 
-    with st.expander("Режим расчёта"):
+    with st.expander("Режим расчёта", icon=":material/functions:"):
         mode = st.selectbox(
             "Режим расчёта и вывода",
-            (CALCULATION_MODE_BOTH, CALCULATION_MODE_TIME_ONLY, CALCULATION_MODE_STATIONARY_ONLY),
+            (CALCULATION_MODE_BOTH, CALCULATION_MODE_TIME_ONLY, CALCULATION_MODE_STATIONARY_ONLY), key="mode",
         )
         if mode == CALCULATION_MODE_BOTH:
             stationarity = st.selectbox(
                 "Как считать стационарные значения",
-                (STATIONARY_METHOD_LAST_POINT, STATIONARY_METHOD_ROOT),
+                (STATIONARY_METHOD_LAST_POINT, STATIONARY_METHOD_ROOT), key="stationarity",
+                help="Последняя точка проверяет баланс в конце расчёта. Корневой решатель ищет равновесие при G(t_end).",
             )
         elif mode == CALCULATION_MODE_STATIONARY_ONLY:
             stationarity = STATIONARY_METHOD_ROOT
         else:
             stationarity = None
-
-    grid = None
-    with st.expander("Сетка карты", expanded=build_map and enable_cavity):
-        map_pumps = st.text_input("Накачка G0 для карты", value=DEFAULT_MAP_PUMPS, disabled=not build_map or not enable_cavity)
-        map_losses = st.text_input("Полные потери κ для карты, с⁻¹", value=DEFAULT_MAP_LOSSES,
-                                    disabled=not build_map or not enable_cavity)
-        map_density = st.number_input(
-            "N_total для карты, см⁻³", value=None, min_value=0.0, format="%.6g", step=1e14,
-            placeholder="Первое значение N_total", disabled=not build_map or not enable_cavity,
-        )
 
     n_values = _unique(parse_n_values(n_values_text))
     sweep_pumps = _unique(parse_g0_values(g0_values_text)) if sweep == SWEEP_MODE_G0 else ()
@@ -329,18 +357,34 @@ def _power(value: float | None) -> str:
     if value is None:
         return "—"
     if 0 < value < 1e-3:
-        return f"{value * 1e6:.3g} мкВт"
+        return f"{_number(value * 1e6, 3)} мкВт"
     if 0 < value < 1:
-        return f"{value * 1e3:.3g} мВт"
-    return f"{value:.3g} Вт"
+        return f"{_number(value * 1e3, 3)} мВт"
+    return f"{_number(value, 3)} Вт"
+
+
+def _header(experiment: Experiment) -> None:
+    params = experiment.params
+    profile = "Сравнение профилей" if experiment.compare_profiles else f"{PROFILE_LABELS[params.pump_profile]} накачка"
+    if experiment.sweep_pumps:
+        fixed = f"N_total = {_number(experiment.concentration_values[0])} см⁻³"
+    else:
+        fixed = f"G₀ = {_number(params.pump_rate)} см⁻³·с⁻¹"
+    context = [profile, fixed]
+    if experiment.calculate_time:
+        scale, unit = time_unit(max(abs(params.t_start), abs(params.t_end)))
+        context.append(f"{_number(params.t_start / scale)}–{_number(params.t_end / scale)} {unit}")
+    with st.container(key="lab_intro", gap=None):
+        rays = "".join(f'<i style="--ray:{index}"></i>' for index in range(-12, 13))
+        st.html(f'<div class="beam" aria-hidden="true">{rays}</div>')
+        st.title("Четырёхуровневый лазер", anchor=False)
+        st.markdown(" · ".join(context))
 
 
 def _overview(experiment: Experiment, results: list[ProfileResult], tables: dict[str, pd.DataFrame]) -> None:
     params = experiment.params
     chamber = params.cavity
-    profiles = " + ".join(PROFILE_LABELS[result.profile] for result in results)
     count = len(experiment.sweep_pumps or experiment.concentration_values) * len(results)
-    st.caption(f"Последний расчёт · {profiles} · серий {count}")
     has_time = "time_solution" in tables
     valid_runs = 0
     peak = None
@@ -364,15 +408,24 @@ def _overview(experiment: Experiment, results: list[ProfileResult], tables: dict
         if chamber is not None:
             if not has_time and confirmed:
                 peak = float(stationary["output_power_w_stationary"].max())
-            columns[0].metric("Пиковая мощность" if has_time else "Макс. стационарная мощность", _power(peak), border=True)
-            columns[1].metric("Пороговая инверсия", f"{chamber.threshold_inversion:.3g} см⁻³", border=True)
+            columns[0].metric(
+                "Пиковая мощность" if has_time else "Макс. стационарная мощность", _power(peak),
+                help="Максимум по всем допустимым сериям расчёта, включая скрытые на графике.",
+            )
+            columns[1].metric(
+                "Пороговая инверсия", f"{_number(chamber.threshold_inversion, 3)} см⁻³",
+                help="При N₃ − N₂ = κ/g усиление компенсирует потери резонатора.",
+            )
         else:
-            columns[0].metric("Рассчитано серий", count, border=True)
-            columns[1].metric("Резонатор", "Выключен", border=True)
+            columns[0].metric("Рассчитано серий", count)
+            columns[1].metric("Резонатор", "Выключен")
         if has_time:
-            columns[2].metric("Допустимые прогоны", f"{valid_runs} / {count}", border=True)
+            columns[2].metric(
+                "Допустимые прогоны", f"{valid_runs} / {count}",
+                help="Число серий, в которых решатель дошёл до конца интервала и выполнил физические проверки.",
+            )
         else:
-            columns[2].metric("Подтверждённое равновесие", f"{confirmed} / {count}", border=True)
+            columns[2].metric("Подтверждённое равновесие", f"{confirmed} / {count}")
 
 
 def _dynamics_data(
@@ -410,23 +463,25 @@ def _dynamics_data(
 
 def _dynamics(experiment: Experiment, results: list[ProfileResult]) -> None:
     chamber = experiment.params.cavity
-    with st.container(border=True, key="dynamic_panel"):
-        selectors = st.columns([1, 2])
+    with st.container(key="dynamic_panel"):
         metrics = list(DYNAMICS) if chamber is not None else ["N3_minus_N2", "populations", "N3", "pump"]
-        metric = selectors[0].selectbox("Величина", metrics, format_func=lambda key: DYNAMICS[key][0])
+        selectors = st.columns([1, 2, 0.18], vertical_alignment="bottom")
+        metric = selectors[0].selectbox("Величина", metrics, format_func=lambda key: DYNAMICS[key][0], key="trace_metric")
         series = experiment.series_column
         options = list(experiment.sweep_pumps or experiment.concentration_values)
-        selection_key = f"trace_{series}_{tuple(options)}"
         if metric == "populations":
             selected = [selectors[1].selectbox("Серия", options, format_func=lambda v: _series_label(series, v),
-                                               key=f"{selection_key}_level")]
+                                               key="trace_level")]
         else:
-            selected = selectors[1].multiselect("Серии", options, default=options,
-                                                format_func=lambda v: _series_label(series, v), key=selection_key)
+            st.session_state.setdefault("trace_series", options.copy())
+            selected = selectors[1].multiselect("Серии", options, placeholder="Выберите серии",
+                                                format_func=lambda v: _series_label(series, v), key="trace_series")
+        with selectors[2].popover("Настройки графика", icon=":material/tune:", key="chart_settings"):
+            st.checkbox("Использовать логарифмическую шкалу по оси Y", key="trace_log")
+            st.session_state.setdefault("trace_limit", 600)
+            limit = st.number_input("Максимум точек на кривую графика", min_value=200, step=200, key="trace_limit",
+                                    help="В выгрузке сохраняются все рассчитанные точки.")
         graph = st.container()
-        with st.expander("Настройки графика"):
-            log = st.checkbox("Использовать логарифмическую шкалу по оси Y")
-            limit = st.number_input("Максимум точек на кривую графика", min_value=200, value=600, step=200)
         if not selected:
             st.info("Выберите хотя бы одну серию для графика.")
             return
@@ -434,7 +489,7 @@ def _dynamics(experiment: Experiment, results: list[ProfileResult]) -> None:
         frame = _dynamics_data(experiment, results, selected, metric, int(limit))
         frame, x_label = time_axis(frame)
         axis_scale = "linear"
-        if log:
+        if st.session_state.trace_log:
             axis_scale = "log" if _can_use_log_y(frame, "value") else "symlog"
             if axis_scale == "symlog":
                 graph.caption("Симметричная логарифмическая шкала сохраняет нули и отрицательные значения.")
@@ -442,8 +497,14 @@ def _dynamics(experiment: Experiment, results: list[ProfileResult]) -> None:
         if chamber is not None and metric in ("N3_minus_N2", "net_gain"):
             threshold = chamber.threshold_inversion if metric == "N3_minus_N2" else 0.0
             graph.caption("Пунктир отмечает порог." if metric == "N3_minus_N2" else "Выше нуля усиление превышает потери.")
-        graph.altair_chart(line_chart(frame, x_label, DYNAMICS[metric][1], axis_scale=axis_scale, threshold=threshold),
+        y_label = DYNAMICS[metric][1]
+        if metric == "output_power_w" and 0 < frame["value"].max() < 1:
+            frame["value"] *= 1000
+            y_label = "Мощность, мВт"
+        graph.altair_chart(line_chart(frame, x_label, y_label, axis_scale=axis_scale, threshold=threshold),
                            width="stretch")
+        if experiment.compare_profiles:
+            st.caption("При одинаковом пике G₀ сплошная линия показывает постоянную накачку, пунктирная — гауссову.")
 
 
 def _stationary(experiment: Experiment, table: pd.DataFrame) -> None:
@@ -451,7 +512,7 @@ def _stationary(experiment: Experiment, table: pd.DataFrame) -> None:
         experiment.compare_profiles or experiment.params.pump_profile == "gaussian"
     ):
         st.caption("Для гауссовой накачки корневой метод использует мгновенное значение накачки при t_end.")
-    with st.container(border=True):
+    with st.container(key="stationary_panel"):
         choices = [key for key in STATIONARY_METRICS if key == "populations" or key in table.columns]
         metric = st.selectbox("Стационарная величина", choices, format_func=lambda key: STATIONARY_METRICS[key][0])
         accepted = table.loc[table["stationary_status"] == "stationary"]
@@ -479,7 +540,12 @@ def _stationary(experiment: Experiment, table: pd.DataFrame) -> None:
 
 def _map(experiment: Experiment, table: pd.DataFrame | None) -> None:
     if table is None:
-        st.info("Включите «Построить карту режимов» в настройках и запустите расчёт.")
+        with st.container(key="map_prompt"):
+            st.subheader("Как потери влияют на генерацию?", anchor=False)
+            st.write("Карта покажет режим работы для каждой пары значений накачки G₀ и потерь κ.")
+            label = "Рассчитать карту" if st.session_state.cavity else "Включить резонатор и рассчитать карту"
+            st.button(label, icon=":material/grid_on:", on_click=_request_map, type="primary",
+                      help="Применить текущие настройки и рассчитать карту для выбранной сетки.")
         return
     selectors = st.columns(2)
     if experiment.compare_profiles:
@@ -490,8 +556,8 @@ def _map(experiment: Experiment, table: pd.DataFrame | None) -> None:
     if gaussian:
         labels["output_energy_j"] = "Энергия, Дж"
     metric = selectors[1 if experiment.compare_profiles else 0].selectbox("Слой карты", list(labels), format_func=labels.get)
-    st.caption(f"N_total = {experiment.map_grid.n_total:.6g} см⁻³ · {len(table)} расчётных ячеек")
-    with st.container(border=True):
+    st.caption(f"N_total = {_number(experiment.map_grid.n_total)} см⁻³ · {len(table)} расчётных ячеек")
+    with st.container(key="map_panel"):
         st.altair_chart(regime_chart(table, metric, labels[metric]), width="stretch")
     if gaussian:
         st.caption("«Стимулированный импульс» отмечается, когда усиление превысило потери и вынужденная эмиссия преобладала.")
@@ -526,10 +592,10 @@ def _details(
     inputs = pd.DataFrame([
         {"Параметр": DISPLAY_COLUMN_LABELS.get(key, key), "Значение": str(value)} for key, value in params.items()
     ])
-    st.subheader("Скачать результаты")
+    st.subheader("Скачать результаты", anchor=False)
     st.caption("Файлы содержат полные данные последнего расчёта, включая серии, скрытые на графике.")
     output = {"inputs": inputs, **tables}
-    st.download_button("Скачать Excel", data=partial(dataframes_to_excel_bytes, output),
+    st.download_button("Скачать Excel", data=partial(dataframes_to_excel_bytes, output), icon=":material/download:",
                        file_name="laser_results.xlsx", on_click="ignore", type="primary",
                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
     downloads = st.columns(3)
@@ -538,7 +604,8 @@ def _details(
     )):
         if key in tables:
             column.download_button(label, data=partial(dataframe_to_csv_bytes, tables[key]),
-                                   file_name=f"laser_{key}.csv", mime="text/csv", on_click="ignore")
+                                   file_name=f"laser_{key}.csv", mime="text/csv", on_click="ignore",
+                                   icon=":material/description:", width="stretch")
     with st.expander("Входные параметры"):
         st.dataframe(inputs, width="stretch", hide_index=True)
     with st.expander("Диагностика решателей"):
@@ -558,25 +625,29 @@ def _details(
 
 
 def main() -> None:
-    st.set_page_config(page_title="Четырёхуровневый лазер", layout="wide")
-    st.html(LAB_STYLE)
-    with st.container(key="lab_intro"):
-        st.title("Четырёхуровневый лазер")
-        st.markdown("Инверсия, выходная мощность и карта режимов при разных параметрах накачки и резонатора.")
-
+    st.set_page_config(page_title="Четырёхуровневый лазер", page_icon=":material/flare:",
+                       layout="wide", initial_sidebar_state=320)
+    st.html(PROJECT_DIR / "ui.css")
     with st.sidebar:
-        st.subheader("Параметры расчёта")
-        with st.container(key="run_control"):
-            submit = st.button("Запустить симуляцию", type="primary", width="stretch")
+        with st.container(key="settings_header", horizontal=True, vertical_alignment="center"):
+            st.subheader(":material/tune: Параметры", anchor=False, width="content")
+            st.button("Сбросить", icon=":material/restart_alt:", type="tertiary",
+                      help="Вернуть исходные параметры и пересчитать", on_click=_apply_preset,
+                      args=(DEFAULT_SETTINGS,))
         candidate = None
         input_error = None
         try:
             candidate, normalized = _read_experiment()
         except ValueError as exc:
             input_error = str(exc)
+        with st.container(key="run_control"):
+            submit = st.button("Запустить симуляцию", type="primary", width="stretch", icon=":material/play_arrow:")
+            st.button("Демо с картой режимов", icon=":material/science:", width="stretch",
+                      help="Загрузить пример с двумя профилями накачки, четырьмя значениями G₀ и картой 4 × 4.",
+                      on_click=_apply_preset, args=(DEMO_SETTINGS,))
 
     saved = st.session_state.get("last_experiment")
-    if submit or saved is None:
+    if st.session_state.pop("submit_requested", False) or submit or saved is None:
         if input_error:
             st.error(input_error)
         else:
@@ -584,6 +655,12 @@ def main() -> None:
                 with st.spinner("Считаем…"):
                     results = _run_experiment(candidate)
                     tables = collect_result_tables(results)
+                if saved is not None:
+                    old = saved[0]
+                    options = candidate.sweep_pumps or candidate.concentration_values
+                    if old.series_column != candidate.series_column or options != (old.sweep_pumps or old.concentration_values):
+                        st.session_state.trace_series = list(options)
+                        st.session_state.trace_level = options[0]
                 saved = (candidate, results, normalized, tables)
                 st.session_state["last_experiment"] = saved
             except (ArithmeticError, ValueError, RuntimeError) as exc:
@@ -592,6 +669,7 @@ def main() -> None:
     if saved is None:
         return
     experiment, results, normalized, tables = saved
+    _header(experiment)
     if candidate != experiment:
         st.info("Показан последний расчёт. Нажмите «Запустить симуляцию», чтобы применить настройки.")
     if normalized:
@@ -612,15 +690,13 @@ def main() -> None:
     panes = dict(zip(names, st.tabs(names, key="result_tabs")))
     if "Динамика" in panes:
         with panes["Динамика"]:
-            if experiment.compare_profiles:
-                st.caption("Профили сравниваются при одинаковом пиковом G₀. Пунктирная серия — гауссов импульс.")
             _dynamics(experiment, results)
     if "Стационарный режим" in panes:
         with panes["Стационарный режим"]:
             _stationary(experiment, tables["stationary"])
     with panes["Карта режимов"]:
         _map(experiment, tables.get("regime_map"))
-    with panes["Данные и экспорт"]:
+    with panes["Данные и экспорт"], st.container(key="export_panel"):
         _details(experiment, results, tables)
 
 

@@ -38,6 +38,23 @@ def test_default_screen_has_demo_and_controls() -> None:
     assert not app.warning
 
 
+def test_demo_and_reset_apply_all_settings_and_restore_series() -> None:
+    app = _app()
+    _widget(app.number_input, "t_end, с").set_value(1e-10)
+    _widget(app.button, "Демо с картой режимов").click().run()
+    assert not app.exception and not app.error
+    assert _widget(app.metric, "Допустимые прогоны").value == "8 / 8"
+    assert _widget(app.number_input, "t_end, с").value == 2e-5
+    assert _widget(app.multiselect, "Серии").value == [0, 2e20, 6e20, 1e21]
+    assert len(_results(app)["regime_map"]) == 32
+
+    _widget(app.button, "Сбросить").click().run()
+    assert not app.exception and not app.error
+    assert _widget(app.metric, "Допустимые прогоны").value == "4 / 4"
+    assert _widget(app.multiselect, "Серии").value == [0, 1e20, 5e20, 1e21]
+    assert "regime_map" not in _results(app)
+
+
 def test_results_persist_while_editing_and_after_invalid_input() -> None:
     app = _app()
     original = _results(app)["time_solution"]
