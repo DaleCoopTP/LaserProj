@@ -16,6 +16,8 @@ if str(PROJECT_DIR) not in sys.path:
 from src.dashboard import PROFILE_LABELS, line_chart, regime_chart, sample_curve, time_axis, time_unit
 from src.experiment import Experiment, MapGrid, ProfileResult, calculate_experiment, collect_result_tables
 from src.export import dataframe_to_csv_bytes, dataframes_to_excel_bytes
+from src.lab import merge
+from src.lab_ui import launch, show_lab
 from src.model import pump_rate_at_time
 from src.params import SUPPORTED_SOLVER_METHODS, CavityParams, SimulationParams
 from src.plotting import REGIME_LABELS, build_pump_plot_times
@@ -624,10 +626,54 @@ def _details(
         st.dataframe(_display_dataframe(tables["time_solution"]), width="stretch", hide_index=True)
 
 
+def _accept_lab(values: dict) -> None:
+    original = st.session_state.last_experiment[0]
+    updated = merge(original, values)
+    results = _run_experiment(updated)
+    for result in results:
+        if result.time_solution is None:
+            continue
+        for status in result.time_solution.attrs[SOLVER_STATUSES_ATTR]:
+            if not status["solver_success"] or not status["physical"] or status["t_last"] != updated.params.t_end:
+                raise ValueError("Одна из серий не прошла проверку. Сохранён предыдущий расчёт.")
+    tables = collect_result_tables(results)
+    p = updated.params
+    settings = dict(
+        profile=COMPARE_PROFILES if updated.compare_profiles else PROFILE_LABELS[p.pump_profile],
+        sweep=updated.series_column, concentrations=", ".join(map(str, updated.concentration_values)),
+        pump_single=p.pump_rate, cavity=p.cavity is not None, map_enabled=updated.map_grid is not None,
+        points=p.num_points, center=p.pump_center, sigma=p.pump_sigma,
+        mode=(CALCULATION_MODE_BOTH if updated.stationary_method else CALCULATION_MODE_TIME_ONLY)
+        if updated.calculate_time else CALCULATION_MODE_STATIONARY_ONLY,
+        stationarity=STATIONARY_METHOD_ROOT if updated.stationary_method == "root" else STATIONARY_METHOD_LAST_POINT,
+    )
+    if updated.sweep_pumps:
+        settings["pump_list"] = ", ".join(map(str, updated.sweep_pumps))
+    if p.cavity:
+        settings.update(asdict(p.cavity))
+    if updated.map_grid:
+        grid = updated.map_grid
+        settings.update(map_density=grid.n_total, map_pumps=", ".join(map(str, grid.pump_values)),
+                        map_losses=", ".join(map(str, grid.loss_values)))
+    for name in ("A", "B", "C", "tau43", "tau21", "t_start", "t_end", "method", "rtol", "atol"):
+        settings[name] = getattr(p, name)
+    settings.update(dict(zip(POPULATION_COLUMNS, p.initial_distribution)))
+    options = updated.sweep_pumps or updated.concentration_values
+    st.session_state.update(settings, trace_series=list(options), trace_level=options[0],
+                            trace_metric="output_power_w" if p.cavity else "N3_minus_N2",
+                            last_experiment=(updated, results, False, tables))
+    st.success(f"Параметры из 3D применены. Пересчитано серий — {len(options) * len(results)}.")
+
+
 def main() -> None:
     st.set_page_config(page_title="Четырёхуровневый лазер", page_icon=":material/flare:",
                        layout="wide", initial_sidebar_state=320)
     st.html(PROJECT_DIR / "ui.css")
+    if transfer := st.session_state.pop("lab_transfer", None):
+        try:
+            _accept_lab(transfer)
+        except (ArithmeticError, ValueError, RuntimeError) as exc:
+            st.error(f"Не удалось применить 3D-опыт. {exc}")
     with st.sidebar:
         with st.container(key="settings_header", horizontal=True, vertical_alignment="center"):
             st.subheader(":material/tune: Параметры", anchor=False, width="content")
@@ -670,6 +716,12 @@ def main() -> None:
         return
     experiment, results, normalized, tables = saved
     _header(experiment)
+    with st.container(horizontal=True, vertical_alignment="center"):
+        st.button("3D-демонстрация", icon=":material/view_in_ar:", on_click=launch, args=("demo",))
+        st.button("Показать в 3D" if experiment.calculate_time else "Рассчитать динамику в 3D",
+                  icon=":material/science:", on_click=launch, args=("lab",))
+    if st.session_state.get("lab_mode"):
+        show_lab(experiment)
     if candidate != experiment:
         st.info("Показан последний расчёт. Нажмите «Запустить симуляцию», чтобы применить настройки.")
     if normalized:

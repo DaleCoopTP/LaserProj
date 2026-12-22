@@ -1,0 +1,11 @@
+{
+  "type": "module",
+  "dependencies": {
+    "esbuild": "0.25.10",
+    "three": "0.180.0"
+  },
+  "scripts": {
+    "test": "node --test story.test.mjs",
+    "build": "esbuild index.js --bundle --format=esm --minify --loader:.html=text --loader:.css=text --outfile=bundle.js"
+  }
+}

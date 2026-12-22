@@ -1,0 +1,88 @@
+<header>
+  <div class="brand">LaserProj <small>Физика лазеров</small></div>
+  <nav><button id="demo">Демонстрация</button><button id="lab">Лаборатория</button></nav>
+  <div class="tools">
+    <button id="fs" title="Полный экран">⛶</button><button id="exit" title="Вернуться к графикам">✕</button>
+  </div>
+</header>
+<div id="space">
+  <main>
+    <section id="story">
+      <div id="steps"></div>
+      <h1></h1>
+      <p></p>
+    </section>
+    <div id="stage">
+      <span id="legend"></span><button id="switch">Уровни энергии</button
+      ><button id="home" title="Сбросить ракурс">↺ Ракурс</button>
+    </div>
+    <section id="strip">
+      <div id="atom-info" hidden>
+        <div id="diagram" aria-label="Четыре уровня энергии. Синяя точка обозначает электрон.">
+          <div>E₄ <i></i></div>
+          <div>E₃ <i></i></div>
+          <div>E₂ <i></i></div>
+          <div>E₁ <i></i></div>
+          <b></b>
+        </div>
+        <div>
+          <strong id="phase"></strong>
+          <div id="caption"></div>
+        </div>
+        <div class="photons">
+          <small id="count-label"></small>
+          <div id="balance"></div>
+        </div>
+      </div>
+      <div class="bottom">
+        <div class="levels">
+          <strong>Населённости</strong>
+          <div id="bars"></div>
+        </div>
+        <div class="trace">
+          <div class="row"><strong id="metric"></strong><span id="power"></span></div>
+          <canvas id="graph"></canvas>
+          <div class="row hint"><span id="gain"></span><span id="peak"></span></div>
+        </div>
+      </div>
+      <div id="controls">
+        <button id="prev" title="Назад">‹</button><button id="play"></button
+        ><button id="next" title="Далее">›</button>
+        <input id="time" type="range" min="0" max="1" step=".0001" aria-label="Перемотка" />
+        <output id="stamp"></output
+        ><select id="rate" aria-label="Скорость">
+          <option value=".25">¼×</option>
+          <option value=".5">½×</option>
+          <option value="1" selected>1×</option>
+          <option value="2">2×</option>
+        </select>
+      </div>
+    </section>
+  </main>
+  <aside>
+    <div class="row">
+      <h2>Параметры</h2>
+      <button id="reset">Из симулятора</button>
+    </div>
+    <label id="seriesLabel">Исходная серия<select id="series"></select></label>
+    <label
+      >Профиль накачки<select id="profile">
+        <option value="constant">Постоянная</option>
+        <option value="gaussian">Гауссов импульс</option>
+      </select></label
+    >
+    <div id="primary"></div>
+    <details>
+      <summary>Расширенные настройки</summary>
+      <form id="extra">
+        <label><input id="cavity" type="checkbox" /> Резонатор</label>
+        <div id="fields"></div>
+        <label>Метод<select id="method"></select></label><button>Пересчитать опыт</button>
+      </form>
+    </details>
+    <div class="commit">
+      <div id="status" role="status"></div>
+      <small id="count"></small><button id="apply">Применить в симуляторе</button>
+    </div>
+  </aside>
+</div>
